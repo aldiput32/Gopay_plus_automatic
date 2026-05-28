@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-OTP 转发器 — 通过 ADB 监听 Android 设备的 WhatsApp 通知，自动转发 GoPay OTP
+Penerus OTP — Pantau notifikasi WhatsApp di Android lewat ADB, teruskan OTP GoPay otomatis
 
-使用方法：
-  1. 确保 ADB 已连接到 Android 设备/模拟器：adb devices
-  2. 修改下方 OTP_URL 和 AUTH 为你的编排器地址
+Cara pakai:
+  1. Pastikan ADB sudah terhubung ke perangkat Android/emulator: adb devices
+  2. Edit OTP_URL dan AUTH di bawah sesuai alamat orchestrator kamu
   3. python3 otp_forwarder.py
 
-注意：WhatsApp 通知不能被点开/已读，否则无法被 ADB 捕获
+Penting: Notifikasi WhatsApp jangan dibuka/dibaca, kalau tidak ADB tidak bisa menangkap
 """
 import subprocess
 import re
@@ -16,23 +16,23 @@ import json
 import urllib.request
 import sys
 
-# ─── 配置 ───
-OTP_URL = "http://127.0.0.1:8800/otp"  # 编排器地址
-AUTH = ""  # 如果设置了 auth_token，填 "Bearer 你的token"
-ADB = "adb"  # ADB 路径，如果不在 PATH 里写完整路径
+# ─── Konfigurasi ───
+OTP_URL = "http://127.0.0.1:8800/otp"  # Alamat orchestrator
+AUTH = ""  # Jika auth_token diisi, tulis "Bearer token_kamu"
+ADB = "adb"  # Path ABD, kalau tidak di PATH tulis path lengkap
 
-# ─── 方案 A：logcat 实时监听（推荐） ───
+# ─── Opsi A: Pantau logcat real-time (disarankan) ───
 def run_logcat():
-    print("[OTP转发器] 启动 logcat 监听模式...")
-    print(f"[OTP转发器] 目标: {OTP_URL}")
-    print("[OTP转发器] 按 Ctrl+C 停止\n")
+    print("[Penerus OTP] Mulai mode pantau logcat...")
+    print(f"[Penerus OTP] Tujuan: {OTP_URL}")
+    print("[Penerus OTP] Tekan Ctrl+C untuk berhenti\n")
 
     proc = subprocess.Popen(
         [ADB, "logcat", "-s", "NotificationService:I", "StatusBarNotification:I"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
     )
 
-    sent_otps = set()
+    otp_terkirim = set()
     for line in proc.stdout:
         if "whatsapp" not in line.lower() and "com.whatsapp" not in line.lower():
             continue
@@ -40,23 +40,23 @@ def run_logcat():
         if not match:
             continue
         otp = match.group(1)
-        if otp in sent_otps:
+        if otp in otp_terkirim:
             continue
-        sent_otps.add(otp)
-        if len(sent_otps) > 20:
-            sent_otps.pop()
+        otp_terkirim.add(otp)
+        if len(otp_terkirim) > 20:
+            otp_terkirim.pop()
 
-        print(f"[{time.strftime('%H:%M:%S')}] 捕获 OTP: {otp}")
-        push_otp(otp)
+        print(f"[{time.strftime('%H:%M:%S')}] Tangkap OTP: {otp}")
+        kirim_otp(otp)
 
 
-# ─── 方案 B：轮询 dumpsys notification（备选） ───
+# ─── Opsi B: Polling notifikasi dumpsys (cadangan) ───
 def run_poll():
-    print("[OTP转发器] 启动轮询模式（每 2 秒检查一次通知栏）...")
-    print(f"[OTP转发器] 目标: {OTP_URL}")
-    print("[OTP转发器] 按 Ctrl+C 停止\n")
+    print("[Penerus OTP] Mulai mode polling (cek notifikasi tiap 2 detik)...")
+    print(f"[Penerus OTP] Tujuan: {OTP_URL}")
+    print("[Penerus OTP] Tekan Ctrl+C untuk berhenti\n")
 
-    sent_otps = set()
+    otp_terkirim = set()
     while True:
         try:
             out = subprocess.check_output(
@@ -73,17 +73,17 @@ def run_poll():
                     match = re.search(r'\b(\d{6})\b', line)
                     if match:
                         otp = match.group(1)
-                        if otp not in sent_otps:
-                            sent_otps.add(otp)
-                            print(f"[{time.strftime('%H:%M:%S')}] 捕获 OTP: {otp}")
-                            push_otp(otp)
+                        if otp not in otp_terkirim:
+                            otp_terkirim.add(otp)
+                            print(f"[{time.strftime('%H:%M:%S')}] Tangkap OTP: {otp}")
+                            kirim_otp(otp)
         except Exception as e:
-            print(f"[{time.strftime('%H:%M:%S')}] 错误: {e}")
+            print(f"[{time.strftime('%H:%M:%S')}] Error: {e}")
         time.sleep(2)
 
 
-def push_otp(otp):
-    """推送 OTP 到编排器"""
+def kirim_otp(otp):
+    """Kirim OTP ke orchestrator"""
     try:
         data = json.dumps({"otp": otp}).encode()
         headers = {"Content-Type": "application/json"}
@@ -92,9 +92,9 @@ def push_otp(otp):
         req = urllib.request.Request(OTP_URL, data=data, headers=headers)
         with urllib.request.urlopen(req, timeout=5) as r:
             resp = json.loads(r.read())
-            print(f"  → 转发成功: {resp}")
+            print(f"  → Berhasil dikirim: {resp}")
     except Exception as e:
-        print(f"  → 转发失败: {e}")
+        print(f"  → Gagal kirim: {e}")
 
 
 if __name__ == "__main__":
@@ -105,4 +105,4 @@ if __name__ == "__main__":
         else:
             run_logcat()
     except KeyboardInterrupt:
-        print("\n[OTP转发器] 已停止")
+        print("\n[Penerus OTP] Dihentikan")

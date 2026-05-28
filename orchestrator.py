@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-GoPay Plus 编排器 — HTTP API
-==============================
-POST /subscribe  {"session_token": "eyJ...", "phone_number": "可选，覆盖默认号"}
-POST /otp        {"otp": "123456"}  → 手动推送 OTP（manual 模式）
+GoPay Plus Pengatur Utama — HTTP API
+======================================
+POST /subscribe  {"session_token": "eyJ...", "phone_number": "opsional, ganti nomor default"}
+POST /otp        {"otp": "123456"}  → Kirim OTP manual (mode manual)
 GET  /health
 
-OTP 模式（config.json → otp.mode）：
-  - manual:   等待外部 POST /otp（手动输入或 ADB 转发）
-  - sms_api:  自动轮询接码平台 API（如 HeroSMS）获取 SMS OTP
-  - whatsapp: 通过 gRPC 调 to_whatsapp 模块获取 WhatsApp OTP
+Mode OTP (config.json → otp.mode):
+  - manual:   Tunggu POST /otp dari luar (input manual atau teruskan dari ADB)
+  - sms_api:  Polling otomatis ke API platform SMS (contoh: HeroSMS) untuk dapat OTP
+  - whatsapp: Panggil gRPC ke modul to_whatsapp untuk dapat OTP dari WhatsApp
 """
 import json
 import logging
@@ -23,12 +23,12 @@ from pathlib import Path
 
 import grpc
 
-# 加载 proto stubs
+# Muat proto stubs
 sys.path.insert(0, str(Path(__file__).parent / "plus_gopay_links"))
 import payment_pb2
 import payment_pb2_grpc
 
-# ─── 配置 ───
+# ─── Konfigurasi ───
 CONFIG_PATH = Path(__file__).parent / "config.json"
 
 def load_config():
@@ -58,13 +58,13 @@ logging.basicConfig(
 log = logging.getLogger("orchestrator")
 
 # ═══════════════════════════════════════════════════════════
-# OTP 提供者（三种模式）
+# Penyedia OTP (tiga mode)
 # ═══════════════════════════════════════════════════════════
 
-# ─── Manual 模式：等外部 POST /otp ───
-# 支持按手机号隔离 OTP（防止多并发时串号）
+# ─── Mode Manual: Tunggu POST /otp dari luar ───
+# Mendukung isolasi OTP per nomor telepon (cegah salah kirim saat banyak sekaligus)
 _otp_lock = threading.Lock()
-_otp_inbox = []  # [{"otp": "123456", "ts": unix, "phone": "可选"}]
+_otp_inbox = []  # [{"otp": "123456", "ts": unix, "phone": "opsional"}]
 _otp_event = threading.Event()
 
 def push_otp(otp_code: str, phone: str = ""):
@@ -80,7 +80,7 @@ def _wait_manual_otp(issued_after: int, timeout: int, phone: str = "") -> str:
         with _otp_lock:
             for i, item in enumerate(_otp_inbox):
                 if item["ts"] >= issued_after:
-                    # 如果指定了手机号，优先匹配；否则取最新的
+                    # Jika nomor ditentukan, cocokkan dulu; kalau tidak ambil yang terbaru
                     if phone and item.get("phone") and item["phone"] != phone:
                         continue
                     _otp_inbox.pop(i)
@@ -93,18 +93,18 @@ def _wait_manual_otp(issued_after: int, timeout: int, phone: str = "") -> str:
     return ""
 
 
-# ─── SMS API 模式：轮询接码平台 ───
+# ─── Mode SMS API: Polling platform SMS ───
 def _wait_sms_api_otp(phone: str, issued_after: int, timeout: int) -> str:
-    """轮询接码平台 API 获取 SMS OTP。
+    """Polling API platform SMS untuk dapat OTP.
     
-    通用实现：轮询 {base_url}/get_sms 接口，提取 6 位数字。
-    不同平台只需修改 URL 格式和响应解析。
+    Implementasi umum: polling endpoint {base_url}/get_sms, ambil 6 digit angka.
+    Beda platform tinggal ubah format URL dan parsing respons.
     
-    当前支持的 API 格式：
-      请求：GET {base_url}?action=get_sms&api_key={key}&phone={phone}
-      响应：任意包含 6 位数字的文本/JSON
+    Format API yang didukung:
+      Request: GET {base_url}?action=get_sms&api_key={key}&phone={phone}
+      Respons: teks/JSON apapun yang mengandung 6 digit angka
     
-    如果你的平台格式不同，修改下方 url 构造和响应解析即可。
+    Jika format platform kamu beda, edit pembentukan URL dan parsing respons di bawah.
     """
     import urllib.request, urllib.error
     
@@ -114,28 +114,28 @@ def _wait_sms_api_otp(phone: str, issued_after: int, timeout: int) -> str:
     poll_interval = int(sms_cfg.get("poll_interval_sec", 3))
     
     if not api_key or not base_url:
-        log.error("sms_api 配置不完整（缺少 api_key 或 base_url）")
+        log.error("Konfigurasi sms_api tidak lengkap (kurang api_key atau base_url)")
         return ""
     
     deadline = time.time() + timeout
-    log.info("SMS API: polling for phone=***%s timeout=%ds", phone[-4:], timeout)
+    log.info("SMS API: polling untuk phone=***%s timeout=%ds", phone[-4:], timeout)
     
     while time.time() < deadline:
         try:
-            # ═══ 构造请求 URL ═══
-            # 通用格式（根据你的平台修改）：
+            # ═══ Bentuk URL request ═══
+            # Format umum (sesuaikan dengan platform kamu):
             url = f"{base_url}?action=get_sms&api_key={api_key}&phone={phone}&country=id"
             
-            # 发请求
+            # Kirim request
             req = urllib.request.Request(url, headers={"Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=8) as resp:
                 body = resp.read().decode(errors="replace")
             
-            # ═══ 解析响应，提取 6 位 OTP ═══
-            # 尝试 JSON 解析
+            # ═══ Parsing respons, ambil OTP 6 digit ═══
+            # Coba parse JSON
             try:
                 data = json.loads(body)
-                # 常见字段名：sms, text, code, message, otp
+                # Nama field umum: sms, text, code, message, otp
                 text = str(
                     data.get("sms") or data.get("text") or 
                     data.get("code") or data.get("message") or
@@ -144,19 +144,19 @@ def _wait_sms_api_otp(phone: str, issued_after: int, timeout: int) -> str:
             except (json.JSONDecodeError, ValueError):
                 text = body
             
-            # 提取 6 位数字
+            # Ambil 6 digit angka
             match = re.search(r"\b(\d{6})\b", text)
             if match:
                 otp = match.group(1)
-                log.info("SMS API: got OTP %s", otp)
+                log.info("SMS API: dapat OTP %s", otp)
                 return otp
             
-            # 没拿到，等下一轮
-            # 常见"还没收到"的响应：WAITING, NO_SMS, empty
+            # Belum dapat, tunggu putaran berikutnya
+            # Respons umum "belum terima": WAITING, NO_SMS, kosong
             
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                pass  # 还没收到短信，正常
+                pass  # Belum terima SMS, normal
             else:
                 log.warning("SMS API HTTP %d", e.code)
         except Exception as e:
@@ -164,18 +164,18 @@ def _wait_sms_api_otp(phone: str, issued_after: int, timeout: int) -> str:
         
         time.sleep(poll_interval)
     
-    log.warning("SMS API: timeout after %ds", timeout)
+    log.warning("SMS API: timeout setelah %ds", timeout)
     return ""
 
 
-# ─── WhatsApp 模式：gRPC 调 to_whatsapp ───
+# ─── Mode WhatsApp: gRPC ke to_whatsapp ───
 def _wait_whatsapp_otp(issued_after: int, timeout: int) -> str:
-    """通过 gRPC 调用 to_whatsapp 模块的 OtpService.WaitForOtp。"""
+    """Panggil modul to_whatsapp lewat gRPC (OtpService.WaitForOtp)."""
     wa_cfg = OTP_CFG.get("whatsapp", {})
     grpc_addr = wa_cfg.get("grpc_addr", "127.0.0.1:50056")
     
     try:
-        # 动态加载 OTP proto stubs
+        # Muat OTP proto stubs secara dinamis
         otp_proto_dir = Path(__file__).parent / "to_whatsapp" / "proto"
         stub_dir = Path(__file__).parent / "_otp_stubs"
         stub_dir.mkdir(exist_ok=True)
@@ -208,24 +208,24 @@ def _wait_whatsapp_otp(issued_after: int, timeout: int) -> str:
             return resp.otp
         return ""
     except Exception as e:
-        log.error("WhatsApp gRPC 调用失败: %s", e)
+        log.error("Panggilan gRPC WhatsApp gagal: %s", e)
         return ""
 
 
-# ─── 统一 OTP 获取入口 ───
+# ─── Pintu masuk OTP terpadu ───
 def get_otp(phone: str, issued_after: int, timeout: int) -> str:
-    """根据 OTP_MODE 选择对应的获取方式。"""
+    """Pilih cara ambil OTP sesuai OTP_MODE."""
     if OTP_MODE == "sms_api":
         return _wait_sms_api_otp(phone, issued_after, timeout)
     elif OTP_MODE == "whatsapp":
         return _wait_whatsapp_otp(issued_after, timeout)
     else:
-        # manual 模式：等 /otp POST（传 phone 用于多并发隔离）
+        # Mode manual: tunggu POST /otp (phone untuk isolasi banyak sekaligus)
         return _wait_manual_otp(issued_after, timeout, phone=phone)
 
 
 # ═══════════════════════════════════════════════════════════
-# gRPC 调用
+# Panggilan gRPC
 # ═══════════════════════════════════════════════════════════
 
 def call_start_gopay(session_token: str, phone: str = "", pin: str = "") -> dict:
@@ -279,49 +279,49 @@ def call_cancel_gopay(flow_id: str):
 
 
 # ═══════════════════════════════════════════════════════════
-# 订阅流程
+# Alur langganan
 # ═══════════════════════════════════════════════════════════
 
 def run_subscribe(session_token: str, phone: str = "", pin: str = "") -> dict:
-    """执行全自动订阅。phone/pin 可选，覆盖 config 默认值。"""
+    """Jalankan langganan otomatis. phone/pin opsional, ganti nilai default config."""
     t0 = time.time()
     use_phone = phone or GOPAY_CFG.get("phone_number", "")
     use_pin = pin or GOPAY_CFG.get("pin", "")
-    log.info("subscribe start phone=***%s mode=%s", use_phone[-4:], OTP_MODE)
+    log.info("mulai langganan phone=***%s mode=%s", use_phone[-4:], OTP_MODE)
 
-    # Step 1: StartGoPay
-    log.info("step 1: StartGoPay")
+    # Langkah 1: StartGoPay
+    log.info("langkah 1: StartGoPay")
     r1 = call_start_gopay(session_token, phone=use_phone, pin=use_pin)
     if not r1["success"]:
-        return {"ok": False, "error": "start_gopay_failed",
+        return {"ok": False, "error": "start_gopay_gagal",
                 "detail": r1["error_message"], "elapsed_ms": int((time.time()-t0)*1000)}
 
     flow_id = r1["flow_id"]
     issued_after = r1["issued_after_unix"]
-    log.info("step 1 done: flow_id=%s", flow_id[:8])
+    log.info("langkah 1 selesai: flow_id=%s", flow_id[:8])
 
-    # Step 2: 获取 OTP（根据模式自动选择）
-    log.info("step 2: get OTP (mode=%s, timeout=%ds)", OTP_MODE, OTP_TIMEOUT)
+    # Langkah 2: Ambil OTP (pilih mode otomatis)
+    log.info("langkah 2: ambil OTP (mode=%s, timeout=%ds)", OTP_MODE, OTP_TIMEOUT)
     otp = get_otp(use_phone, issued_after, OTP_TIMEOUT)
     if not otp:
         call_cancel_gopay(flow_id)
         return {"ok": False, "error": "otp_timeout",
-                "detail": f"timeout waiting for OTP after {OTP_TIMEOUT}s (mode={OTP_MODE})",
+                "detail": f"timeout menunggu OTP setelah {OTP_TIMEOUT}s (mode={OTP_MODE})",
                 "elapsed_ms": int((time.time()-t0)*1000)}
 
-    log.info("step 2 done: otp=%s", otp)
+    log.info("langkah 2 selesai: otp=%s", otp)
 
-    # Step 3: CompleteGoPay
-    log.info("step 3: CompleteGoPay")
+    # Langkah 3: CompleteGoPay
+    log.info("langkah 3: CompleteGoPay")
     r3 = call_complete_gopay(flow_id, otp)
     elapsed = int((time.time()-t0)*1000)
 
     if r3["success"]:
-        log.info("subscribe SUCCESS in %dms", elapsed)
+        log.info("langganan BERHASIL dalam %dms", elapsed)
         return {"ok": True, "charge_ref": r3["charge_ref"], "elapsed_ms": elapsed}
     else:
-        log.error("CompleteGoPay failed: %s", r3["error_message"])
-        return {"ok": False, "error": "complete_failed",
+        log.error("CompleteGoPay gagal: %s", r3["error_message"])
+        return {"ok": False, "error": "complete_gagal",
                 "detail": r3["error_message"], "elapsed_ms": elapsed}
 
 
@@ -350,11 +350,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self._json(200, {"ok": True, "service": "gopay-plus", "otp_mode": OTP_MODE})
             return
-        self._json(404, {"error": "not found"})
+        self._json(404, {"error": "tidak ditemukan"})
 
     def do_POST(self):
         if self.path == "/otp":
-            # 手动推送 OTP（manual 模式 + 任何模式的备用入口）
+            # Kirim OTP manual (mode manual + pintu cadangan semua mode)
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else {}
             raw = str(body.get("otp", "") or body.get("text", "") or "")
@@ -363,36 +363,36 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 otp_code = match.group(0)
                 push_otp(otp_code, phone=phone)
-                log.info("OTP received via /otp: %s (phone=%s)", otp_code, phone[-4:] if phone else "*")
+                log.info("OTP diterima via /otp: %s (phone=%s)", otp_code, phone[-4:] if phone else "*")
                 self._json(200, {"ok": True, "otp": otp_code})
             else:
-                self._json(400, {"ok": False, "error": "no 6-digit OTP found"})
+                self._json(400, {"ok": False, "error": "OTP 6 digit tidak ditemukan"})
             return
 
         if self.path == "/subscribe":
             if not self._auth_ok():
-                self._json(401, {"error": "unauthorized"})
+                self._json(401, {"error": "tidak terotorisasi"})
                 return
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else {}
             token = body.get("session_token", "").strip()
             if not token or len(token) < 100:
-                self._json(400, {"ok": False, "error": "bad_token"})
+                self._json(400, {"ok": False, "error": "token_buruk"})
                 return
-            # 可选参数：覆盖默认手机号和 PIN
+            # Parameter opsional: ganti nomor dan PIN default
             phone = body.get("phone_number", "").strip()
             pin = body.get("pin", "").strip()
             result = run_subscribe(token, phone=phone, pin=pin)
             self._json(200, result)
             return
 
-        self._json(404, {"error": "not found"})
+        self._json(404, {"error": "tidak ditemukan"})
 
     def log_message(self, fmt, *args):
         log.info("HTTP %s %s", self.address_string(), fmt % args)
 
 def main():
-    log.info("orchestrator listening on :%d  otp_mode=%s", HTTP_PORT, OTP_MODE)
+    log.info("orchestrator berjalan di :%d  otp_mode=%s", HTTP_PORT, OTP_MODE)
     server = ThreadedHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
     server.serve_forever()
 

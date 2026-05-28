@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Segmented gRPC wrapper for the GoPay payment flow."""
+"""Wrapper gRPC tersegmentasi untuk alur pembayaran GoPay."""
 
 from __future__ import annotations
 
@@ -76,6 +76,7 @@ class PendingFlow:
 
 
 class FlowStore:
+    """Penyimpanan alur pembayaran aktif dengan pembersihan otomatis."""
     def __init__(self, ttl_seconds: int):
         self._ttl_seconds = max(60, int(ttl_seconds))
         self._lock = threading.Lock()
@@ -104,6 +105,7 @@ class FlowStore:
             flow.close()
 
     def _reap_loop(self) -> None:
+        """Bersihkan alur yang sudah kedaluwarsa."""
         while not self._closed.wait(30):
             now = time.time()
             expired: list[PendingFlow] = []
@@ -112,7 +114,7 @@ class FlowStore:
                     if flow.expires_at <= now:
                         expired.append(self._flows.pop(flow_id))
             for flow in expired:
-                logger.info("[payment] closing expired flow")
+                logger.info("[pembayaran] menutup alur kedaluwarsa")
                 flow.close()
 
 
@@ -128,7 +130,7 @@ class PaymentService(payment_pb2_grpc.PaymentServiceServicer):
         if not request.session_token:
             return payment_pb2.StartGoPayResponse(
                 success=False,
-                error_message="session_token is required",
+                error_message="session_token wajib diisi",
             )
 
         charger = None
@@ -138,10 +140,10 @@ class PaymentService(payment_pb2_grpc.PaymentServiceServicer):
             fresh_checkout = cfg.get("fresh_checkout") or {}
             auth_cfg = dict(fresh_checkout.get("auth") or {})
 
-            # 检测传入的是 JWT access_token 还是 session_token
+            # Deteksi apakah yang dikirim JWT access_token atau session_token
             _token = request.session_token.strip()
             if _token.startswith("eyJ") and _token.count(".") == 2:
-                # JWT access_token：直接用作 Bearer，不需要 session_token cookie
+                # JWT access_token: langsung pakai sebagai Bearer, tidak perlu session_token cookie
                 auth_cfg["access_token"] = _token
                 auth_cfg.pop("session_token", None)
                 auth_cfg.pop("cookie_header", None)
@@ -171,18 +173,18 @@ class PaymentService(payment_pb2_grpc.PaymentServiceServicer):
             charger = GoPayCharger(
                 cs_session,
                 gopay_cfg,
-                otp_provider=lambda: (_ for _ in ()).throw(OTPCancelled("external OTP required")),
+                otp_provider=lambda: (_ for _ in ()).throw(OTPCancelled("OTP eksternal diperlukan")),
                 proxy=proxy,
                 runtime_cfg=runtime_cfg,
                 log=logger.info,
             )
 
-            logger.info("[payment] StartGoPay start")
+            logger.info("[pembayaran] StartGoPay mulai")
             state = charger.start_until_otp(stripe_pk=stripe_pk, billing=_billing_from_config(cfg))
             flow_id, expires_at = self._flows.put(charger, state)
             charger = None
             cs_session = None
-            logger.info("[payment] StartGoPay waiting_otp flow=%s", flow_id[:8])
+            logger.info("[pembayaran] StartGoPay menunggu_otp flow=%s", flow_id[:8])
             return payment_pb2.StartGoPayResponse(
                 success=True,
                 flow_id=flow_id,
@@ -191,10 +193,10 @@ class PaymentService(payment_pb2_grpc.PaymentServiceServicer):
                 expires_at_unix=expires_at,
             )
         except GoPayError as exc:
-            logger.error("[payment] StartGoPay failed: %s", exc)
+            logger.error("[pembayaran] StartGoPay gagal: %s", exc)
             return payment_pb2.StartGoPayResponse(success=False, error_message=str(exc)[:500])
         except Exception as exc:
-            logger.exception("[payment] StartGoPay crashed")
+            logger.exception("[pembayaran] StartGoPay crash")
             return payment_pb2.StartGoPayResponse(success=False, error_message=str(exc)[:500])
         finally:
             if charger is not None:
@@ -204,41 +206,41 @@ class PaymentService(payment_pb2_grpc.PaymentServiceServicer):
 
     def CompleteGoPay(self, request, context):
         if not request.flow_id:
-            return payment_pb2.GoPayResponse(success=False, error_message="flow_id is required")
+            return payment_pb2.GoPayResponse(success=False, error_message="flow_id wajib diisi")
         if not request.otp:
-            return payment_pb2.GoPayResponse(success=False, error_message="otp is required")
+            return payment_pb2.GoPayResponse(success=False, error_message="otp wajib diisi")
 
         flow = self._flows.pop(request.flow_id)
         if flow is None:
-            return payment_pb2.GoPayResponse(success=False, error_message="payment flow not found or expired")
+            return payment_pb2.GoPayResponse(success=False, error_message="alur pembayaran tidak ditemukan atau kedaluwarsa")
 
         try:
-            logger.info("[payment] CompleteGoPay flow=%s", request.flow_id[:8])
+            logger.info("[pembayaran] CompleteGoPay flow=%s", request.flow_id[:8])
             result = flow.charger.complete_after_otp(flow.state, request.otp)
             state = str(result.get("state") or "")
             success = state == "succeeded"
             return payment_pb2.GoPayResponse(
                 success=success,
-                error_message="" if success else f"payment state={state or 'unknown'}",
+                error_message="" if success else f"state_pembayaran={state or 'tidak_diketahui'}",
                 charge_ref=str(result.get("charge_ref") or ""),
                 snap_token=str(result.get("snap_token") or ""),
             )
         except GoPayError as exc:
-            logger.error("[payment] CompleteGoPay failed: %s", exc)
+            logger.error("[pembayaran] CompleteGoPay gagal: %s", exc)
             return payment_pb2.GoPayResponse(success=False, error_message=str(exc)[:500])
         except Exception as exc:
-            logger.exception("[payment] CompleteGoPay crashed")
+            logger.exception("[pembayaran] CompleteGoPay crash")
             return payment_pb2.GoPayResponse(success=False, error_message=str(exc)[:500])
         finally:
             flow.close()
 
     def CancelGoPay(self, request, context):
         if not request.flow_id:
-            return payment_pb2.CancelGoPayResponse(success=False, error_message="flow_id is required")
+            return payment_pb2.CancelGoPayResponse(success=False, error_message="flow_id wajib diisi")
         flow = self._flows.pop(request.flow_id)
         if flow is not None:
             flow.close()
-        logger.info("[payment] CancelGoPay flow=%s found=%s", request.flow_id[:8], flow is not None)
+        logger.info("[pembayaran] CancelGoPay flow=%s ditemukan=%s", request.flow_id[:8], flow is not None)
         return payment_pb2.CancelGoPayResponse(success=True)
 
 
@@ -256,18 +258,18 @@ def serve(config_path: str, listen: str, flow_ttl_seconds: int):
     listen_addr = _normalize_listen(listen)
     server.add_insecure_port(listen_addr)
     server.start()
-    logger.info("[payment] gRPC listening on %s flow_ttl=%ss", listen_addr, flow_ttl_seconds)
+    logger.info("[pembayaran] gRPC berjalan di %s flow_ttl=%ss", listen_addr, flow_ttl_seconds)
     try:
         server.wait_for_termination()
     except KeyboardInterrupt:
-        logger.info("[payment] shutting down")
+        logger.info("[pembayaran] mematikan server")
         server.stop(grace=5)
     finally:
         service.close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="GoPay payment gRPC service")
+    parser = argparse.ArgumentParser(description="Layanan gRPC pembayaran GoPay")
     parser.add_argument("--config", default="config.json")
     parser.add_argument("--listen", default=":50051")
     parser.add_argument("--flow-ttl", type=int, default=240)

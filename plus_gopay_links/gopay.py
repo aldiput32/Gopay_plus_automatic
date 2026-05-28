@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""GoPay tokenization payment flow for ChatGPT Plus subscriptions.
+"""Alur pembayaran tokenisasi GoPay untuk langganan ChatGPT Plus.
 
-Replays Stripe → Midtrans → GoPay's tokenization linking + charge in pure
-HTTP. No browser needed. WhatsApp OTP delivered via injected callback
-(stdin for CLI, file-watch runner, or configured WhatsApp relay).
+Replay jalur Stripe → Midtrans → GoPay tokenization linking + charge
+murni HTTP. Tidak perlu browser. OTP WhatsApp dikirim lewat callback
+(stdin untuk CLI, file-watch runner, atau WhatsApp relay yang dikonfigurasi).
 
-Flow (15 steps):
+Alur (15 langkah):
 
     1.  POST chatgpt.com/backend-api/payments/checkout
             body: {entry_point, plan_name, billing_details:{country:ID,currency:IDR}, ...}
@@ -48,8 +48,8 @@ from typing import Any, Callable, Optional
 
 import requests
 
-# Cloudflare 拦 plain requests 的 TLS 指纹（403 + HTML challenge），用 curl_cffi
-# 模拟真 Chrome 指纹。
+# Cloudflare memblokir sidik jari TLS request biasa (403 + HTML challenge),
+# pakai curl_cffi untuk meniru sidik jari Chrome asli.
 try:
     from curl_cffi.requests import Session as _CurlCffiSession  # type: ignore
 except ImportError:
@@ -57,7 +57,7 @@ except ImportError:
 
 
 def _new_session(impersonate: str = "chrome136") -> Any:
-    """Build session with chrome TLS fingerprint when available."""
+    """Buat session dengan sidik jari TLS Chrome jika tersedia."""
     if _CurlCffiSession is not None:
         return _CurlCffiSession(impersonate=impersonate)
     return requests.Session()
@@ -65,12 +65,12 @@ def _new_session(impersonate: str = "chrome136") -> Any:
 
 # ──────────────────────────── constants ───────────────────────────
 
-# OpenAI's Midtrans merchant client id (public, embedded in JS).
-# Override via gopay config block if rotated.
+# Client ID merchant Midtrans milik OpenAI (publik, tertanam di JS).
+    # Timpa lewat blok config gopay jika berubah.
 DEFAULT_MIDTRANS_CLIENT_ID = "Mid-client-3TX8nUa-f_RgNrky"
 
-# OpenAI's Stripe live publishable key (public, embedded in checkout page JS).
-# Override via cfg["stripe"]["publishable_key"] if it ever changes.
+# Kunci publik Stripe live milik OpenAI (publik, tertanam di JS halaman checkout).
+    # Timpa lewat cfg["stripe"]["publishable_key"] jika berubah.
 DEFAULT_STRIPE_PK = (
     "pk_live_51HOrSwC6h1nxGoI3lTAgRjYVrz4dU3fVOabyCcKR3pbEJguCVAlqCxdxCUvoRh1XWwRac"
     "ViovU3kLKvpkjh7IqkW00iXQsjo3n"
@@ -81,10 +81,10 @@ GOPAY_PIN_CLIENT_ID_CHARGE = "47180a8e-f56e-11ed-a05b-0242ac120003-GWC"
 
 DEFAULT_TIMEOUT = 30
 LINK_RETRY_LIMIT = 2  # 406 "account already linked" retry
-LINK_RETRY_SLEEP_S = 12.0  # Midtrans 需要冷却 ~10s 才会让 406 → 201（实测）
-# 429 "There's a technical error" 风控触发条件：带 Authorization 的 SDK 路径
-# 在某些 IP / 高频场景必现。剥掉 Authorization 头同 endpoint 重发即返回 201
-# + activation_link_url（实测 + 反向工程参考实现确认）。
+LINK_RETRY_SLEEP_S = 12.0  # Midtrans perlu cooldown ~10s baru 406 → 201 (teruji)
+# 429 "There's a technical error" kondisi pemicu: jalur SDK dengan Authorization
+# di beberapa IP / skenario frekuensi tinggi selalu muncul. Lepas header Authorization
+# kirim ulang ke endpoint sama langsung dapat 201 + activation_link_url (teruji + reverse engineering).
 LINK_BYPASS_BODY_HINTS = (
     "technical error",
     "too many",
@@ -114,15 +114,15 @@ class GoPayPINRejected(GoPayError):
 
 
 class GoPayCharger:
-    """Drive the entire GoPay tokenization flow for one subscription.
+    """Jalankan seluruh alur tokenisasi GoPay untuk satu langganan.
 
-    Construction needs:
-        chatgpt_session: a requests.Session pre-configured with the user's
-            chatgpt.com cookies + sentinel headers. Caller is responsible.
-        gopay_cfg: {"country_code": "86", "phone_number": "...", "pin": "..."}
-        otp_provider: () -> str. Called once per linking; should block until
-            the user supplies the OTP via WhatsApp.
-        log: () -> None. Called for human-readable progress messages.
+    Konstruksi butuh:
+        chatgpt_session: requests.Session yang sudah dikonfigurasi dengan
+            cookie chatgpt.com + header sentinel. Pemanggil yang mengatur.
+        gopay_cfg: {"country_code": "62", "phone_number": "...", "pin": "..."}
+        otp_provider: () -> str. Dipanggil sekali per linking; harus blokir
+            sampai pengguna memberikan OTP via WhatsApp.
+        log: () -> None. Dipanggil untuk pesan progres yang bisa dibaca.
     """
 
     def __init__(
@@ -144,9 +144,9 @@ class GoPayCharger:
         self.midtrans_client_id = str(
             gopay_cfg.get("midtrans_client_id") or DEFAULT_MIDTRANS_CLIENT_ID
         )
-        # OTP 通道：whatsapp（默认）| sms
-        # 选 sms 时：consent 先发 WhatsApp（GoPay 默认），等 sms_switch_countdown_sec 秒
-        #           后调 sms_switch_endpoint 切换为 SMS；然后脚本会等接码平台拿 SMS OTP。
+        # Kanal OTP: whatsapp (bawaan) | sms
+        # Pilih sms: consent kirim WhatsApp dulu (GoPay default), tunggu sms_switch_countdown_sec detik
+        #           lalu panggil sms_switch_endpoint ganti ke SMS; script tunggu platform SMS dapat OTP.
         self.otp_channel = str(gopay_cfg.get("otp_channel") or "whatsapp").lower()
         self.sms_switch_countdown_sec = int(gopay_cfg.get("sms_switch_countdown_sec") or 30)
         self.sms_switch_endpoint = str(gopay_cfg.get("sms_switch_endpoint") or "")
@@ -154,11 +154,11 @@ class GoPayCharger:
         self.otp_provider = otp_provider
         self.log = log
         self._midtrans_merchant_id: Optional[str] = None
-        # Stripe runtime fingerprint (js_checksum / rv_timestamp / version) — these
-        # are computed by Stripe.js client-side; replay the captured values from
-        # config.runtime or HAR. Without them confirm 400.
+        # Sidik jari Stripe runtime (js_checksum / rv_timestamp / version) —
+        # dihitung oleh Stripe.js di sisi klien; replay nilai dari
+        # config.runtime atau HAR. Tanpa ini confirm 400.
         self.runtime = runtime_cfg or {}
-        # separate session for non-chatgpt domains (avoid leaking chatgpt cookies)
+        # session terpisah untuk domain non-chatgpt (hindari kebocoran cookie chatgpt)
         self.ext = _new_session()
         self.ext.headers.update({
             "User-Agent": (
@@ -191,7 +191,7 @@ class GoPayCharger:
                 except Exception:
                     pass
 
-    # ───── Step 1-4: ChatGPT/Stripe checkout ─────
+    # ───── Langkah 1-4: Checkout ChatGPT/Stripe ─────
 
     def _chatgpt_create_checkout(self) -> str:
         body = {
@@ -222,7 +222,7 @@ class GoPayCharger:
         return cs_id
 
     def _stripe_create_pm(self, cs_id: str, stripe_pk: str, billing: dict) -> str:
-        # PM billing 即使 IDR 计划也接受 US 地址（HAR 验证）；空配置时给个有效默认
+        # PM billing bahkan rencana IDR menerima alamat US (HAR terverifikasi); kosong beri default valid
         body = {
             "billing_details[name]": billing.get("name") or "John Doe",
             "billing_details[email]": billing.get("email") or "buyer@example.com",
@@ -295,7 +295,7 @@ class GoPayCharger:
     def _stripe_confirm(self, cs_id: str, pm_id: str, stripe_pk: str) -> dict:
         init_data = self._stripe_init(cs_id, stripe_pk)
         init_checksum = init_data.get("init_checksum", "")
-        # Stripe 需要 return_url 才会把 checkout 推进到 requires_action（带 setup_intent）
+        # Stripe butuh return_url untuk dorong checkout ke requires_action (dengan setup_intent)
         chatgpt_return = (
             f"https://chatgpt.com/checkout/verify?stripe_session_id={cs_id}"
             f"&processor_entity=openai_llc&plan_type=plus"
@@ -325,8 +325,8 @@ class GoPayCharger:
             "client_attribution_metadata[payment_intent_creation_flow]": "deferred",
             "key": stripe_pk,
         }
-        # Stripe runtime anti-bot tokens (replayable per-session-only; without
-        # these confirm fails for hCaptcha-protected merchants like OpenAI).
+        # Token anti-bot Stripe runtime (hanya bisa replay per-session;
+        # tanpa ini confirm gagal untuk merchant yang dilindungi hCaptcha seperti OpenAI).
         if self.runtime.get("js_checksum"):
             body["js_checksum"] = self.runtime["js_checksum"]
         if self.runtime.get("rv_timestamp"):
@@ -365,7 +365,7 @@ class GoPayCharger:
             self.log(f"[gopay] sentinel/ping skipped: {e}")
 
     def _chatgpt_approve(self, cs_id: str, processor_entity: str = "openai_llc"):
-        # sentinel/ping 在 approve 之前刷一下，否则 approve 过但 setup_intent 不创
+        # sentinel/ping disegarkan sebelum approve, kalau tidak approve lewat tapi setup_intent tidak dibuat
         self._chatgpt_sentinel_ping()
         r = self.cs.post(
             "https://chatgpt.com/backend-api/payments/checkout/approve",
@@ -378,17 +378,17 @@ class GoPayCharger:
             raise GoPayError(f"chatgpt approve: result={result!r}")
         self.log("[gopay] chatgpt approved")
 
-    # ───── Step 5-6: Stripe → Midtrans redirect ─────
+    # ───── Langkah 5-6: Redirect Stripe → Midtrans ─────
 
     def _follow_redirect_to_midtrans(self, cs_id: str, stripe_pk: str) -> str:
-        """Resolve the Midtrans snap_token from setup_intent.next_action.
+        """Dapatkan snap_token Midtrans dari setup_intent.next_action.
 
-        After approve, Stripe populates setup_intent on the checkout session.
-        The frontend re-GETs payment_pages/{cs} to read
-        setup_intent.next_action.redirect_to_url.url which is
-        https://pm-redirects.stripe.com/authorize/{acct}/{nonce}. GETting
-        that URL with redirects disabled returns 302 → app.midtrans.com/...
-        whose path contains the snap_token.
+        Setelah approve, Stripe mengisi setup_intent pada checkout session.
+        Frontend GET ulang payment_pages/{cs} untuk baca
+        setup_intent.next_action.redirect_to_url.url yaitu
+        https://pm-redirects.stripe.com/authorize/{acct}/{nonce}. GET
+        URL itu tanpa redirect dapat 302 → app.midtrans.com/...
+        yang path-nya berisi snap_token.
         """
         deadline = time.time() + 60
         last_err = ""
@@ -440,8 +440,8 @@ class GoPayCharger:
         raise GoPayError(f"snap_token resolution timeout: {last_err}")
 
     def _fetch_pm_redirect_snap_token(self, pm_url: str) -> str:
-        """GET pm-redirects.stripe.com/authorize/... → 302 to midtrans.
-        Extract snap_token from the Location header.
+        """GET pm-redirects.stripe.com/authorize/... → 302 ke midtrans.
+        Ambil snap_token dari header Location.
         """
         direct = re.search(
             r"app\.midtrans\.com/snap/v[14]/redirection/([a-f0-9-]{36})",
@@ -459,7 +459,7 @@ class GoPayCharger:
         return m.group(1)
 
     def _midtrans_load_transaction(self, snap_token: str):
-        """Seed Midtrans cookies, then load transaction metadata."""
+        """Isi cookie Midtrans, lalu muat metadata transaksi."""
         redirection_url = self._midtrans_redirection_url(snap_token)
         try:
             landing = self.ext.get(
@@ -508,7 +508,7 @@ class GoPayCharger:
         self._midtrans_warm_snap_side_effects(snap_token)
 
     def _midtrans_warm_snap_side_effects(self, snap_token: str):
-        """Replay non-critical Snap XHRs seen before linking in the browser."""
+        """Replay XHR Snap non-kritis yang muncul sebelum linking di browser."""
         try:
             self.ext.post(
                 f"https://app.midtrans.com/snap/v1/promos/{snap_token}/search",
@@ -566,10 +566,10 @@ class GoPayCharger:
             headers.update(self._midtrans_basic_auth())
         return headers
 
-    # ───── Step 7: Midtrans linking initiation ─────
+    # ───── Langkah 7: Inisiasi linking Midtrans ─────
 
     def _midtrans_init_linking(self, snap_token: str) -> str:
-        """POST snap/v3/accounts/{snap}/linking. Retries on 406, bypasses on 429."""
+        """POST snap/v3/accounts/{snap}/linking. Coba ulang saat 406, bypass saat 429."""
         url = f"https://app.midtrans.com/snap/v3/accounts/{snap_token}/linking"
         body = {
             "type": "gopay",
@@ -597,7 +597,7 @@ class GoPayCharger:
                     last_err = str(j[0])
                 else:
                     last_err = r.text[:120]
-                self.log(f"[gopay] midtrans linking 406 ({last_err}), 冷却 {LINK_RETRY_SLEEP_S}s 再重试 {attempt}/{LINK_RETRY_LIMIT}")
+                self.log(f"[gopay] midtrans linking 406 ({last_err}), cooldown {LINK_RETRY_SLEEP_S}s coba ulang {attempt}/{LINK_RETRY_LIMIT}")
                 time.sleep(LINK_RETRY_SLEEP_S)
                 continue
             if not bypass_tried and self._linking_is_rate_limited(r):
@@ -640,7 +640,7 @@ class GoPayCharger:
         text = (r.text or "").lower()
         return any(h in text for h in LINK_BYPASS_BODY_HINTS)
 
-    # ───── Step 8-12: GoPay linking ─────
+    # ───── Langkah 8-12: Linking GoPay ─────
 
     def _gopay_headers(
         self,
@@ -683,19 +683,20 @@ class GoPayCharger:
         if not r.json().get("success"):
             raise GoPayError(f"user-consent failed: {r.text[:300]}")
         self.log("[gopay] consent ok, OTP sent via WhatsApp")
-        # 如果用户选了 SMS 通道，走"等倒计时 + 切短信"流程
+        # Jika pengguna pilih kanal SMS, jalankan alur "tunggu hitung mundur + ganti SMS"
         if self.otp_channel == "sms":
             self._gopay_switch_to_sms(reference_id)
 
     def _gopay_switch_to_sms(self, reference_id: str):
-        """把 OTP 发送通道从 WhatsApp 切到 SMS。
+        """Ganti kanal OTP dari WhatsApp ke SMS.
 
-        GoPay web 行为：user-consent 后默认发 WhatsApp，用户必须等按钮倒计时
-        （实测约 30 秒）结束才能点击"改用短信接收"。该按钮实际发送一个 HTTP 请求
-        触发 SMS 重发。endpoint / body 可由 gopay_cfg.sms_switch_endpoint / 
-        sms_switch_body_extra 覆盖（用户抓 HAR 后填入）。
+        Perilaku GoPay web: setelah user-consent default kirim WhatsApp,
+        pengguna harus tunggu tombol hitung mundur (sekitar 30 detik)
+        baru bisa klik "gunakan SMS". Tombol itu kirim HTTP request
+        untuk trigger ulang SMS. endpoint / body bisa ditimpa lewat
+        gopay_cfg.sms_switch_endpoint / sms_switch_body_extra (isi dari HAR).
 
-        内置默认（基于 GoPay 路由模式推断，未保证永久有效）：
+        Default bawaan (berdasarkan pola rute GoPay, tidak dijamin permanen):
             POST https://gwa.gopayapi.com/v1/linking/user-consent
             body: {"reference_id": ..., "otp_channel": "sms"}
         """
@@ -718,14 +719,14 @@ class GoPayCharger:
                     f"[gopay] SMS switch got http {r.status_code}: {r.text[:200]}; "
                     "配置 gopay_cfg.sms_switch_endpoint 覆盖默认 URL（抓 HAR 得到准确值）"
                 )
-                # 不 raise — WhatsApp OTP 仍然有效；SMS 接码平台也可能正常拿到号
+                # Tidak raise — OTP WhatsApp tetap valid; platform SMS mungkin juga bisa dapat nomor
                 return
             self.log("[gopay] switched OTP delivery to SMS")
         except Exception as e:
             self.log(f"[gopay] SMS switch request failed: {e}（WhatsApp OTP 仍然有效）")
 
     def _gopay_validate_otp(self, reference_id: str, otp: str) -> tuple[str, str]:
-        """Returns (challenge_id, client_id) for PIN tokenization."""
+        """Kembalikan (challenge_id, client_id) untuk tokenisasi PIN."""
         r = self.ext.post(
             "https://gwa.gopayapi.com/v1/linking/validate-otp",
             json={"reference_id": reference_id, "otp": otp},
@@ -783,8 +784,8 @@ class GoPayCharger:
             timeout=DEFAULT_TIMEOUT,
         )
         if r.status_code == 429:
-            # GoPay PIN 限流（同号/同设备短时间内尝试过多）
-            # 响应体里包含 cool_down_period（秒），通常 3600
+            # GoPay PIN dibatasi (nomor/perangkat sama terlalu banyak coba)
+            # Respons berisi cool_down_period (detik), biasanya 3600
             try:
                 err_data = r.json()
                 cool_down = err_data.get("data", {}).get("meta", {}).get("cool_down_period", 3600)
@@ -795,7 +796,7 @@ class GoPayCharger:
             raise GoPayPINRejected(f"PIN rejected: {r.text[:200]}")
         r.raise_for_status()
         body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-        # Token can be in different shapes; check common keys
+        # Token bisa dalam bentuk berbeda; cek kunci umum
         token = (
             body.get("token")
             or body.get("data", {}).get("token")
@@ -803,8 +804,8 @@ class GoPayCharger:
             or ""
         )
         if not token:
-            # Some flows return the JWT in a wrapper; check for raw redirect URL
-            # hash extraction not needed since the JWT is in the body for /nb endpoints
+        # Beberapa alur mengembalikan JWT dalam wrapper; perlu cek URL redirect mentah
+        # ekstraksi hash tidak perlu karena JWT ada di body untuk endpoint /nb
             raise GoPayError(f"pin tokenize: no token in response {r.text[:300]}")
         return token
 
@@ -820,10 +821,10 @@ class GoPayCharger:
             raise GoPayError(f"validate-pin failed: {r.text[:300]}")
         self.log("[gopay] linking complete")
 
-    # ───── Step 13: Midtrans charge initiation ─────
+    # ───── Langkah 13: Inisiasi charge Midtrans ─────
 
     def _midtrans_create_charge(self, snap_token: str) -> str:
-        """POST snap/v2/transactions/{snap}/charge → charge_ref like A12..."""
+        """POST snap/v2/transactions/{snap}/charge → charge_ref seperti A12..."""
         url = f"https://app.midtrans.com/snap/v2/transactions/{snap_token}/charge"
         headers = self._midtrans_headers(snap_token, json_body=True, source=True)
         r = self.ext.post(
@@ -833,19 +834,19 @@ class GoPayCharger:
         )
         r.raise_for_status()
         data = r.json()
-        # 打印 charge 响应 keys（不打 values，避免泄露 token）便于定位未知响应结构
+        # Cetak kunci respons charge (bukan values, hindari kebocoran token) untuk identifikasi struktur respons
         try:
             self.log(f"[gopay] charge response keys={sorted(data.keys())[:20]}")
         except Exception:
             pass
-        # Midtrans charge reference 可能在多处，逐一尝试以抵御响应格式变更
-        # 优先级：
-        #   1) gopay_verification_link_url 里的 reference= 查询参数（最稳的签名）
-        #   2) redirect_url 里的 reference= / reference_
-        #   3) finish_redirect_url 里的 reference= / reference_
-        #   4) 全响应文本里扫描 A1… 开头的 GoPay charge ref（这是 GoPay 用于后续
-        #      /payment/validate 的 charge_ref 真身，比 transaction_id(UUID) 可靠）
-        #   5) 最后才 fallback 到 transaction_id（某些老响应里是这个）
+        # Referensi charge Midtrans bisa di banyak tempat, coba satu-satu untuk antisipasi perubahan format
+        # Prioritas:
+        #   1) parameter query reference= di gopay_verification_link_url (paling stabil)
+        #   2) reference= / reference_ di redirect_url
+        #   3) reference= / reference_ di finish_redirect_url
+        #   4) scan teks respons untuk charge ref GoPay awal A1… (ini charge_ref asli
+        #      yang dipakai GoPay untuk /payment/validate, lebih reliable dari transaction_id(UUID))
+        #   5) terakhir fallback ke transaction_id (beberapa respons lama pakai ini)
         link = data.get("gopay_verification_link_url", "") or ""
         charge_ref = ""
         m = re.search(r"reference=([A-Za-z0-9]+)", link)
@@ -862,12 +863,12 @@ class GoPayCharger:
             if m2b:
                 charge_ref = m2b.group(1)
         if not charge_ref:
-            # GoPay charge reference pattern: A1 开头 + 18 位十六进制/数字字符（实测格式）
+            # Pola referensi charge GoPay: awal A1 + 18 karakter heksadesimal/angka (format teruji)
             m3 = re.search(r"\b(A1[A-Za-z0-9]{18,})\b", str(data))
             if m3:
                 charge_ref = m3.group(1)
         if not charge_ref:
-            # 最后 fallback；transaction_id 对 /payment/validate 无效，但总比崩强
+            # Fallback terakhir; transaction_id tidak valid untuk /payment/validate, tapi lebih baik dari crash
             charge_ref = data.get("transaction_id", "") or data.get("order_id", "") or ""
         if not charge_ref:
             raise GoPayError(f"midtrans charge: no reference found in response: {str(data)[:500]}")
@@ -875,7 +876,7 @@ class GoPayCharger:
         return charge_ref
 
     def _midtrans_poll_status(self, snap_token: str) -> dict:
-        """Poll Snap transaction status until GoPay settlement is visible."""
+        """Poll status transaksi Snap sampai settlement GoPay terlihat."""
         url = f"https://app.midtrans.com/snap/v1/transactions/{snap_token}/status"
         last = ""
         for _ in range(MIDTRANS_STATUS_POLL_LIMIT):
@@ -900,10 +901,10 @@ class GoPayCharger:
         self.log(f"[gopay] midtrans status poll timeout: {last}")
         return {}
 
-    # ───── Step 14: GoPay charge processing ─────
+    # ───── Langkah 14: Proses charge GoPay ─────
 
     def _gopay_payment_validate(self, charge_ref: str):
-        # midtrans 创建 charge 后 GoPay 后端要数秒才能 fetch；轮询直到 ready
+        # Setelah midtrans buat charge, backend GoPay perlu beberapa detik; polling sampai siap
         for i in range(8):
             r = self.ext.get(
                 f"https://gwa.gopayapi.com/v1/payment/validate?reference_id={charge_ref}",
@@ -916,7 +917,7 @@ class GoPayCharger:
         raise GoPayError(f"payment/validate failed after retries: {r.status_code} {r.text[:200]}")
 
     def _gopay_payment_confirm(self, charge_ref: str) -> tuple[str, str]:
-        """Returns (challenge_id, client_id) for the charge PIN."""
+        """Kembalikan (challenge_id, client_id) untuk PIN charge."""
         r = self.ext.post(
             f"https://gwa.gopayapi.com/v1/payment/confirm?reference_id={charge_ref}",
             json={"payment_instructions": []},
@@ -949,10 +950,10 @@ class GoPayCharger:
             raise GoPayError(f"payment/process failed: {data}")
         self.log("[gopay] charge settled")
 
-    # ───── Step 15: Stripe + ChatGPT verify ─────
+    # ───── Langkah 15: Verifikasi Stripe + ChatGPT ─────
 
     def _chatgpt_verify(self, cs_id: str) -> dict:
-        """Poll chatgpt verify until plan is active."""
+        """Poll verifikasi chatgpt sampai langganan aktif."""
         deadline = time.time() + 60
         while time.time() < deadline:
             r = self.cs.get(
@@ -971,7 +972,7 @@ class GoPayCharger:
             time.sleep(2)
         return {"state": "verify_timeout", "cs_id": cs_id}
 
-    # ───── Top-level driver ─────
+    # ───── Pengendali utama ─────
 
     def run(self, stripe_pk: str, billing: Optional[dict] = None) -> dict:
         state = self.start_until_otp(stripe_pk, billing=billing)
@@ -981,15 +982,15 @@ class GoPayCharger:
     def run_from_redirect(
         self, pm_redirect_url: str, cs_id: str = "", stripe_pk: str = "",
     ) -> dict:
-        """半自动模式：用户在浏览器走到 pm-redirects.stripe.com 那一步，把
-        URL 粘过来；gopay 接管 Midtrans linking + OTP + PIN + 扣款 + verify。
+        """Mode semi-otomatis: pengguna di browser sampai langkah pm-redirects.stripe.com,
+        tempel URL-nya; gopay ambil alih Midtrans linking + OTP + PIN + charge + verify.
         """
         snap_token = self._fetch_pm_redirect_snap_token(pm_redirect_url)
         self.log(f"[gopay] midtrans snap_token={snap_token}")
         return self._run_midtrans_and_gopay(snap_token, cs_id, stripe_pk)
 
     def start_until_otp(self, stripe_pk: str, billing: Optional[dict] = None) -> dict:
-        """Run checkout/linking until GoPay has sent the WhatsApp OTP."""
+        """Jalankan checkout/linking sampai GoPay mengirim OTP WhatsApp."""
         billing = billing or {}
         cs_id = self._chatgpt_create_checkout()
         pm_id = self._stripe_create_pm(cs_id, stripe_pk, billing)
@@ -1007,7 +1008,7 @@ class GoPayCharger:
     def start_linking_until_otp(
         self, snap_token: str, cs_id: str = "", stripe_pk: str = "",
     ) -> dict:
-        """Load Midtrans, trigger GoPay linking OTP, and return resumable state."""
+        """Muat Midtrans, trigger OTP linking GoPay, dan kembalikan state yang bisa dilanjut."""
         self._midtrans_load_transaction(snap_token)
         reference_id = self._midtrans_init_linking(snap_token)
         self._gopay_validate_reference(reference_id)
@@ -1021,7 +1022,7 @@ class GoPayCharger:
         }
 
     def complete_after_otp(self, state: dict, otp: str) -> dict:
-        """Resume a segmented GoPay flow after orchestrator supplies OTP."""
+        """Lanjutkan alur GoPay yang tersegmentasi setelah orchestrator memberikan OTP."""
         reference_id = str(state.get("reference_id") or "")
         snap_token = str(state.get("snap_token") or "")
         cs_id = str(state.get("cs_id") or "")
@@ -1065,25 +1066,25 @@ class GoPayCharger:
         return self.complete_after_otp(state, otp)
 
 
-# ──────────────────────────── OTP providers ───────────────────────
+# ──────────────────────────── Penyedia OTP ───────────────────────
 
 
 def cli_otp_provider() -> str:
-    """Read OTP from stdin (CLI mode)."""
+    """Baca OTP dari stdin (mode CLI)."""
     sys.stdout.write("\n[GoPay] Enter WhatsApp OTP: ")
     sys.stdout.flush()
     return sys.stdin.readline().strip()
 
 
 def file_watch_otp_provider(watch_path: Path, timeout: float = 300.0) -> Callable[[], str]:
-    """Build an OTP provider that polls a file for the OTP value.
+    """Buat penyedia OTP yang polling file untuk nilai OTP.
 
-    Used by external runners: emits 'GOPAY_OTP_REQUEST' marker on stdout, then
-    blocks reading watch_path until an OTP appears.
+    Dipakai runner eksternal: keluarkan penanda 'GOPAY_OTP_REQUEST' di stdout,
+    lalu blokir baca watch_path sampai OTP muncul.
     """
 
     def provider() -> str:
-        # Signal to outer runner that OTP is needed
+        # Sinyal ke runner luar bahwa OTP dibutuhkan
         print(f"GOPAY_OTP_REQUEST path={watch_path}", flush=True)
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -1416,7 +1417,7 @@ def grpc_otp_provider(
     issued_after_slack_s: float = 15.0,
     log: Callable[[str], None] = print,
 ) -> Callable[[], str]:
-    """Wait for WhatsApp OTP through OtpService gRPC."""
+    """Tunggu OTP WhatsApp lewat OtpService gRPC."""
     if not addr:
         raise GoPayError("gopay.otp source=grpc requires addr")
     attempts = max(1, int(attempts))
